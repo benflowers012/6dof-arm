@@ -39,16 +39,42 @@ def home_pose(limits: Limits) -> list[float]:
     return [home for _, _, home in limits]
 
 
-def step_teleop(pose, speeds, dt, limits, invert, max_speed=60.0, deadzone=0.15):
-    out = [
-        a + (0 if abs(s) < deadzone else (-s if inv else s)) * max_speed * dt
-        for a, s, inv in zip(pose, speeds, invert)
-    ]
+def step_teleop(pose, speeds, dt, limits, invert, max_speed=60.0, deadzone=0.15, continuous=None):
+    continuous = continuous or {}
+    joint_speeds = max_speed if isinstance(max_speed, (list, tuple)) else [max_speed] * len(pose)
+    out = []
+    for i, (a, s, (_, _, home), inv, spd) in enumerate(zip(pose, speeds, limits, invert, joint_speeds)):
+        eff = 0.0 if abs(s) < deadzone else (-s if inv else s)
+        if i in continuous:
+            out.append(home + eff * continuous[i])  # 360° continuous servo: home = stop, offset = speed
+        else:
+            out.append(a + eff * spd * dt)
     return clamp_pose(out, limits)
 
 
 def any_active(speeds: list[float], deadzone=0.15) -> bool:
     return any(abs(s) >= deadzone for s in speeds)
+
+
+class MotorLimiter:
+    """Allows at most max_active joints to move at once, keeping already-moving joints sticky."""
+
+    def __init__(self, max_active: int = 2, priority: tuple[int, ...] = (5, 0, 1, 2, 3, 4), deadzone: float = 0.15):
+        self.max_active = max_active
+        self.priority = priority
+        self.deadzone = deadzone
+        self.active: list[int] = []
+
+    def apply(self, speeds: list[float]) -> list[float]:
+        self.active = [i for i in self.active if i < len(speeds) and abs(speeds[i]) >= self.deadzone]
+        order = [i for i in self.priority if i < len(speeds)] + [i for i in range(len(speeds)) if i not in self.priority]
+        for i in order:
+            if len(self.active) >= self.max_active:
+                break
+            if i not in self.active and abs(speeds[i]) >= self.deadzone:
+                self.active.append(i)
+        allowed = set(self.active)
+        return [s if i in allowed else 0.0 for i, s in enumerate(speeds)]
 
 
 def smoothstep(x: float) -> float:

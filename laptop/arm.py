@@ -14,32 +14,49 @@ import pygame  # noqa: E402
 import serial  # noqa: E402
 import serial.tools.list_ports  # noqa: E402
 
-from arm_core import (Player, Recorder, any_active, clamp_pose, format_pose, home_pose,  # noqa: E402
+from arm_core import (MotorLimiter, Player, Recorder, any_active, clamp_pose, format_pose, home_pose,  # noqa: E402
                       latest_recording, load_program, parse_limits, parse_pose, save_recording,
                       step_teleop)
 from dashboard import serve  # noqa: E402
 
 # ===== Controller mapping (SDL2 Xbox layout on Windows; change if a control does the wrong thing) =====
-AXIS_LX, AXIS_LY, AXIS_RX, AXIS_RY, AXIS_LT, AXIS_RT = 0, 1, 2, 3, 4, 5
+AXIS_LT, AXIS_RT = 4, 5
 BTN_A, BTN_B, BTN_X, BTN_Y, BTN_LB, BTN_RB, BTN_BACK, BTN_START = 0, 1, 2, 3, 4, 5, 6, 7
-INVERT = [False, True, True, False, False, False]  # flip a joint if its stick moves it backwards
+INVERT = [False, False, False, False, False, False]  # flip a joint if its control moves it backwards
+# Per-joint max speed in deg/s (Joint 1 removed; gentle 35 deg/s on DSServo 40kg bicep/elbow on ch 2).
+JOINT_SPEEDS = [60.0, 0.0, 35.0, 60.0, 60.0, 60.0]
+# Disabled/removed servo channels (never commanded to move; stays at home in serial packets).
+DISABLED_JOINTS = {1}
+# At most this many motors can move simultaneously (matches MAX_MOVING in arm.ino).
+MAX_ACTIVE_MOTORS = 2
+# 360° continuous-rotation joints: {joint_index: speed_offset (1..90 from home=90 stop)}.
+# Joint 0 (Base) is the HobbyPark 35kg 360° continuous servo; tune 30 up/down for faster/slower rotation.
+CONTINUOUS_SPEED = {0: 30}
 # Same as the firmware's starting values; used only with --dry-run.
-DRY_LIMITS = [(20, 160, 90)] * 4 + [(0, 180, 90), (20, 160, 90)]
+DRY_LIMITS = [(0, 180, 90), (20, 160, 90), (20, 160, 90), (20, 160, 90), (0, 180, 90), (20, 160, 90)]
 # =====================================================================================================
 
 HERE = Path(__file__).parent
 FLIP = HERE / "programs" / "flip.json"
 RECORDINGS = HERE / "recordings"
-JOINT_NAMES = ["Base", "Shoulder", "Elbow", "Wrist", "Claw rotate", "Claw grip"]
-AXIS_NAMES = {"LX": AXIS_LX, "LY": AXIS_LY, "RX": AXIS_RX, "RY": AXIS_RY, "LT": AXIS_LT, "RT": AXIS_RT}
+JOINT_NAMES = ["Base", "Shoulder", "Bicep / Elbow", "Wrist", "Claw rotate", "Claw grip"]
+AXIS_NAMES = {"LT": AXIS_LT, "RT": AXIS_RT}
 BUTTON_NAMES = {"A": BTN_A, "B": BTN_B, "X": BTN_X, "Y": BTN_Y, "LB": BTN_LB, "RB": BTN_RB,
                 "View": BTN_BACK, "Menu": BTN_START}
 LOG = deque(maxlen=200)  # shown on the dashboard
+ERRORS = deque(maxlen=200)  # error-only feed shown on the dashboard
 
 
 def log(msg: str):
     print(msg)
     LOG.append(f"{time.strftime('%H:%M:%S')}  {msg}")
+
+
+def log_error(msg: str):
+    ts = time.strftime("%H:%M:%S")
+    print(f"ERROR: {msg}", file=sys.stderr)
+    LOG.append(f"{ts}  ERROR: {msg}")
+    ERRORS.append(f"{ts}  {msg}")
 
 
 def find_port() -> str:
@@ -72,17 +89,41 @@ class Link:
                     self.limits = parse_limits(line)
                 elif line.startswith("POSE"):
                     self.start_pose = parse_pose(line)
+                elif line.startswith("ERR"):
+                    log_error(f"Uno: {line}")
             except ValueError:
                 pass
         if not (self.limits and self.start_pose):
             sys.exit("Uno didn't answer with LIMITS/POSE — is arm.ino uploaded? Wrong port? Try --port.")
+        self._rx = ""
         print(f"Connected on {port}. Limits: {self.limits}")
 
     def send(self, pose):
         try:
             self.ser.write(format_pose(pose).encode())
-        except serial.SerialException:
+        except serial.SerialException as e:
+            log_error(f"Lost the USB connection to the Uno ({e}) — arm will freeze.")
             sys.exit("Lost the USB connection to the Uno — arm will freeze.")
+
+    def poll_incoming(self):
+        waiting = getattr(self.ser, "in_waiting", 0)
+        if not waiting:
+            return
+        try:
+            chunk = self.ser.read(waiting).decode(errors="ignore")
+        except serial.SerialException as e:
+            log_error(f"Serial read error: {e}")
+            return
+        self._rx += chunk
+        while "\n" in self._rx:
+            line, self._rx = self._rx.split("\n", 1)
+            line = line.strip()
+            if not line:
+                continue
+            if line.startswith("ERR"):
+                log_error(f"Uno: {line}")
+            elif line == "READY":
+                log_error("Uno reset unexpectedly (check power/USB)")
 
 
 class DryLink:
@@ -97,9 +138,29 @@ class DryLink:
             print(format_pose(pose), end="")
         self.n += 1
 
+    def poll_incoming(self):
+        pass
+
 
 def trig(v: float) -> float:
     return (v + 1) / 2  # triggers rest at -1, fully pressed at +1
+
+
+def dpad(js) -> tuple[int, int]:
+    return js.get_hat(0) if js.get_numhats() > 0 else (0, 0)
+
+
+def read_speeds(js) -> list[float]:
+    dx, dy = dpad(js)
+    raw = [
+        float(dx),                                                # 0 Base: D-pad Left / Right
+        float(dy),                                                # 1 Shoulder (disabled/removed)
+        float(js.get_button(BTN_Y) - js.get_button(BTN_A)),       # 2 Bicep / Elbow: Y (up) / A (down)
+        float(js.get_button(BTN_B) - js.get_button(BTN_X)),       # 3 Wrist: B (right) / X (left)
+        float(js.get_button(BTN_RB) - js.get_button(BTN_LB)),     # 4 Claw rotate: RB / LB
+        trig(js.get_axis(AXIS_RT)) - trig(js.get_axis(AXIS_LT)),  # 5 Claw grip: RT / LT
+    ]
+    return [0.0 if i in DISABLED_JOINTS else s for i, s in enumerate(raw)]
 
 
 def open_controller():
@@ -127,7 +188,10 @@ def main():
     link = DryLink() if args.dry_run else Link(port)
     limits = link.limits
     pose = clamp_pose(link.start_pose, limits)  # start where the arm already is: no jump
+    for i in CONTINUOUS_SPEED:
+        pose[i] = limits[i][2]  # always start 360° continuous servos stopped (at home=90)
     player = play_start = recorder = None
+    limiter = MotorLimiter(max_active=MAX_ACTIVE_MOTORS)
     label = ""
     clock = pygame.time.Clock()
     t0 = last = time.monotonic()
@@ -137,98 +201,90 @@ def main():
     log(f"Dashboard: {url}")
     if not args.no_browser:
         webbrowser.open(url)
-    log("A=flip  B=stop  X=record  Y=replay  Menu=home  View=print pose  Ctrl+C=quit")
+    log("D-pad L/R=Base  Y/A=Bicep/Elbow  X/B=Wrist  LB/RB=Rotate  LT/RT=Grip  Menu=home  View=print pose  Ctrl+C=quit")
+
+    def stop_continuous(p):
+        out = list(p)
+        for i in CONTINUOUS_SPEED:
+            out[i] = limits[i][2]
+        return out
 
     def play(frames, name):
         nonlocal player, play_start, label
-        player, play_start, label = Player(frames, start_pose=pose), time.monotonic(), name
+        player, play_start, label = Player(frames, start_pose=stop_continuous(pose)), time.monotonic(), name
         log(f"playing {name}")
 
-    while True:
-        now = time.monotonic()
-        dt, last = now - last, now
-        if dt > 0:
-            hz = 0.9 * hz + 0.1 / dt
-        for ev in pygame.event.get():
-            if ev.type == pygame.JOYDEVICEREMOVED:
-                sys.exit("Controller unplugged — stopping. Arm will freeze.")
-            if ev.type != pygame.JOYBUTTONDOWN:
-                continue
-            if ev.button == BTN_A:
-                try:
-                    play(load_program(FLIP), "flip")
-                except (OSError, ValueError) as e:
-                    log(f"can't load flip: {e}")
-            elif ev.button == BTN_B:
-                player = None
-                log("stopped")
-            elif ev.button == BTN_X:
-                if recorder is None:
-                    recorder = Recorder()
-                    recorder.start(now)
-                    log("recording... (X to stop)")
-                else:
-                    path = save_recording(recorder.frames, RECORDINGS)
-                    log(f"saved {path}" if path else "recording too short, discarded")
-                    recorder = None
-            elif ev.button == BTN_Y:
-                rec = latest_recording(RECORDINGS)
-                if rec is None:
-                    log("no recordings yet")
-                else:
-                    try:
-                        play(load_program(rec), rec.name)
-                    except ValueError as e:
-                        log(f"can't load recording: {e}")
-            elif ev.button == BTN_START:
-                play([{"t": 0, "pose": home_pose(limits)}], "home")
-            elif ev.button == BTN_BACK:
-                log("pose: " + json.dumps([round(a) for a in pose]))
+    try:
+        while True:
+            now = time.monotonic()
+            dt, last = now - last, now
+            if dt > 0:
+                hz = 0.9 * hz + 0.1 / dt
+            for ev in pygame.event.get():
+                if ev.type == pygame.JOYDEVICEREMOVED:
+                    link.send(stop_continuous(pose))
+                    log_error("Controller unplugged — stopping. Arm will freeze.")
+                    sys.exit("Controller unplugged — stopping. Arm will freeze.")
+                if ev.type != pygame.JOYBUTTONDOWN:
+                    continue
+                if ev.button == BTN_START:
+                    play([{"t": 0, "pose": home_pose(limits)}], "home")
+                elif ev.button == BTN_BACK:
+                    log("pose: " + json.dumps([round(a) for a in pose]))
 
-        speeds = [
-            js.get_axis(AXIS_LX),
-            js.get_axis(AXIS_LY),
-            js.get_axis(AXIS_RY),
-            js.get_axis(AXIS_RX),
-            js.get_button(BTN_RB) - js.get_button(BTN_LB),
-            trig(js.get_axis(AXIS_RT)) - trig(js.get_axis(AXIS_LT)),
-        ]
-        if player is not None:
-            if any_active(speeds):
-                player = None
-                log("stopped (stick moved)")
-            else:
-                pose = player.pose_at(now - play_start)
-                if player.done(now - play_start):
+            dx, dy = dpad(js)
+            speeds = limiter.apply(read_speeds(js))
+            if player is not None:
+                if any_active(speeds):
                     player = None
-                    log(f"done: {label}")
-        if player is None:
-            pose = step_teleop(pose, speeds, dt, limits, INVERT)
-        pose = clamp_pose(pose, limits)
-        if recorder is not None:
-            recorder.sample(now, pose)
-        link.send(pose)
+                    log("stopped (control pressed)")
+                else:
+                    pose = player.pose_at(now - play_start)
+                    if player.done(now - play_start):
+                        player = None
+                        log(f"done: {label}")
+            if player is None:
+                pose = step_teleop(pose, speeds, dt, limits, INVERT,
+                                   max_speed=JOINT_SPEEDS, continuous=CONTINUOUS_SPEED)
+            pose = clamp_pose(pose, limits)
+            if recorder is not None:
+                recorder.sample(now, pose)
+            link.send(pose)
+            link.poll_incoming()
 
-        latest[0] = {
-            "port": port,
-            "controller": js.get_name(),
-            "hz": round(hz),
-            "uptime": f"{int(now - t0) // 60}:{int(now - t0) % 60:02d}",
-            "mode": "playing" if player else ("recording" if recorder else "teleop"),
-            "program": label if player else None,
-            "progress": [now - play_start, player.frames[-1]["t"]] if player else None,
-            "recording": len(recorder.frames) if recorder else None,
-            "sent": format_pose(pose).strip(),
-            "joints": [
-                {"name": n, "angle": a, "min": lo, "max": hi, "home": h, "speed": s}
-                for n, a, (lo, hi, h), s in zip(JOINT_NAMES, pose, limits, speeds)
-            ],
-            "axes": [{"name": n, "value": trig(js.get_axis(i)) if n in ("LT", "RT") else js.get_axis(i)}
-                     for n, i in AXIS_NAMES.items()],  # triggers shown 0 (released) .. 1 (pressed)
-            "buttons": [{"name": n, "pressed": bool(js.get_button(i))} for n, i in BUTTON_NAMES.items()],
-            "log": list(LOG),
-        }
-        clock.tick(50)
+            latest[0] = {
+                "port": port,
+                "controller": js.get_name(),
+                "hz": round(hz),
+                "uptime": f"{int(now - t0) // 60}:{int(now - t0) % 60:02d}",
+                "mode": "playing" if player else ("recording" if recorder else "teleop"),
+                "program": label if player else None,
+                "progress": [now - play_start, player.frames[-1]["t"]] if player else None,
+                "recording": len(recorder.frames) if recorder else None,
+                "sent": format_pose(pose).strip(),
+                "joints": [
+                    {"name": n, "angle": a, "min": lo, "max": hi, "home": h, "speed": s,
+                     "continuous": idx in CONTINUOUS_SPEED, "disabled": idx in DISABLED_JOINTS}
+                    for idx, (n, a, (lo, hi, h), s) in enumerate(zip(JOINT_NAMES, pose, limits, speeds))
+                ],
+                "axes": [{"name": n, "value": trig(js.get_axis(i)) if n in ("LT", "RT") else js.get_axis(i)}
+                         for n, i in AXIS_NAMES.items()],  # triggers shown 0 (released) .. 1 (pressed)
+                "buttons": [
+                    {"name": "D-Up", "pressed": dy > 0},
+                    {"name": "D-Down", "pressed": dy < 0},
+                    {"name": "D-Left", "pressed": dx < 0},
+                    {"name": "D-Right", "pressed": dx > 0},
+                ] + [{"name": n, "pressed": bool(js.get_button(i))} for n, i in BUTTON_NAMES.items()],
+                "log": list(LOG),
+                "errors": list(ERRORS),
+            }
+            clock.tick(50)
+    except KeyboardInterrupt:
+        try:
+            link.send(stop_continuous(pose))
+        except SystemExit:
+            pass
+        raise
 
 
 if __name__ == "__main__":

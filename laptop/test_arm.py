@@ -158,13 +158,115 @@ def test_dashboard_serves_page_and_state():
     import urllib.request
     from dashboard import serve
 
-    srv, url = serve(lambda: {"joints": [], "mode": "teleop"}, port=0)
+    srv, url = serve(lambda: {"joints": [], "mode": "teleop", "errors": []}, port=0)
     try:
         state = json.loads(urllib.request.urlopen(url + "state", timeout=2).read())
-        assert state == {"joints": [], "mode": "teleop"}
-        assert b"<html" in urllib.request.urlopen(url, timeout=2).read()
+        assert state == {"joints": [], "mode": "teleop", "errors": []}
+        html = urllib.request.urlopen(url, timeout=2).read()
+        assert b"<html" in html and b'id="errors"' in html
     finally:
         srv.shutdown()
+
+
+def test_error_log_and_incoming_serial_errors():
+    import arm
+
+    arm.LOG.clear()
+    arm.ERRORS.clear()
+    arm.log("normal info")
+    assert len(arm.LOG) == 1 and len(arm.ERRORS) == 0
+
+    arm.log_error("something failed")
+    assert len(arm.ERRORS) == 1 and "something failed" in arm.ERRORS[-1]
+    assert len(arm.LOG) == 2 and "ERROR: something failed" in arm.LOG[-1]
+
+    class ChattyPort:
+        def __init__(self, data: bytes):
+            self.buf = data
+
+        @property
+        def in_waiting(self):
+            return len(self.buf)
+
+        def read(self, n):
+            out, self.buf = self.buf[:n], self.buf[n:]
+            return out
+
+    link = object.__new__(arm.Link)
+    link._rx = ""
+    link.ser = ChattyPort(b"POSE 90 90 90 90 90 90\nERR i2c nak\nREADY\n")
+    link.poll_incoming()
+    assert any("Uno: ERR i2c nak" in e for e in arm.ERRORS)
+    assert any("Uno reset unexpectedly" in e for e in arm.ERRORS)
+    assert not any("POSE" in e for e in arm.ERRORS)
+
+
+def test_dpad_and_abxy_read_speeds():
+    import arm
+
+    class FakePad:
+        def __init__(self, hat=(0, 0), buttons=None, axes=None):
+            self.hat = hat
+            self.buttons = buttons or {}
+            self.axes = axes or {}
+
+        def get_numhats(self):
+            return 1
+
+        def get_hat(self, i):
+            return self.hat
+
+        def get_button(self, i):
+            return int(bool(self.buttons.get(i, 0)))
+
+        def get_axis(self, i):
+            return self.axes.get(i, -1.0)  # triggers rest at -1
+
+    # Neutral: zero speed on all 6 joints (sticks ignored even if drifting)
+    assert arm.read_speeds(FakePad(axes={0: 0.9, 1: -0.9, 2: 0.8, 3: -0.8})) == [0.0] * 6
+    # D-pad L/R drives Base (dx); Channel 1 (Shoulder) is disabled so dy is ignored
+    assert arm.read_speeds(FakePad(hat=(-1, 1)))[:2] == [-1.0, 0.0]
+    # Y/A drive Elbow (+/-), B/X drive Wrist (+/-)
+    assert arm.read_speeds(FakePad(buttons={arm.BTN_Y: 1, arm.BTN_X: 1}))[2:4] == [1.0, -1.0]
+    assert arm.read_speeds(FakePad(buttons={arm.BTN_A: 1, arm.BTN_B: 1}))[2:4] == [-1.0, 1.0]
+    # LB/RB and LT/RT still drive Claw rotate and Claw grip
+    assert arm.read_speeds(FakePad(buttons={arm.BTN_RB: 1}, axes={arm.AXIS_RT: 1.0}))[4:6] == [1.0, 1.0]
+
+
+def test_continuous_base_teleop():
+    lim = [(0, 180, 90)] + [(20, 160, 90)] * 5
+    inv = [False] * 6
+    cont = {0: 30}
+    p = [90.0] * 6
+    # Hold D-pad right + up -> base gets 90 + 30 = 120 (spinning), shoulder integrates normally
+    p = step_teleop(p, [1, 1, 0, 0, 0, 0], 0.5, lim, inv, continuous=cont)
+    assert p[0] == 120 and p[1] == 120
+    # Release -> base snaps immediately back to home=90 (STOP), shoulder holds 120
+    p = step_teleop(p, [0, 0, 0, 0, 0, 0], 0.5, lim, inv, continuous=cont)
+    assert p[0] == 90 and p[1] == 120
+    # Hold D-pad left -> 90 - 30 = 60
+    p = step_teleop(p, [-1, 0, 0, 0, 0, 0], 0.5, lim, inv, continuous=cont)
+    assert p[0] == 60
+    # Invert flips continuous direction cleanly
+    p = step_teleop(p, [1, 0, 0, 0, 0, 0], 0.5, lim, [True] + [False] * 5, continuous=cont)
+    assert p[0] == 60
+    # Per-joint max_speed list applies gentler speed to shoulder without affecting wrist
+    p = step_teleop([90.0] * 6, [0, 1, 0, 1, 0, 0], 0.5, lim, inv,
+                    max_speed=[60.0, 35.0, 45.0, 60.0, 60.0, 60.0], continuous=cont)
+    assert p[1] == 107.5 and p[3] == 120.0
+
+
+def test_motor_limiter_at_most_two():
+    lim = MotorLimiter(max_active=2)
+    # 1 or 2 active motors pass through unchanged
+    assert lim.apply([0, 1.0, 0, 0, 0, -1.0]) == [0.0, 1.0, 0.0, 0.0, 0.0, -1.0]
+    # Adding a 3rd & 4th motor while holding Shoulder + Claw keeps Shoulder + Claw sticky
+    assert lim.apply([1.0, 1.0, 1.0, 0, 0, -1.0]) == [0.0, 1.0, 0.0, 0.0, 0.0, -1.0]
+    # Releasing Shoulder frees its slot for Base (index 0) while Claw stays active
+    assert lim.apply([1.0, 0.0, 1.0, 0, 0, -1.0]) == [1.0, 0.0, 0.0, 0.0, 0.0, -1.0]
+    # Fresh 3-way simultaneous press prioritizes Claw grip (5) + Base (0)
+    lim2 = MotorLimiter(max_active=2)
+    assert lim2.apply([1.0, 1.0, 1.0, 0, 0, 1.0]) == [1.0, 0.0, 0.0, 0.0, 0.0, 1.0]
 
 
 if __name__ == "__main__":

@@ -23,7 +23,7 @@
   <p class="sub">Xbox controller plugged into the laptop, with <code>python arm.py</code> running.</p>
 
   <div class="diagram">
-  <svg viewBox="-60 0 900 420" role="img" aria-label="Xbox controller diagram. Left stick: base and shoulder. Right stick: elbow and wrist. LB and RB twist the claw. LT closes the claw, RT opens it. A runs the flip, B stops, X records, Y replays, View prints angles, Menu goes home. D-pad unused.">
+  <svg viewBox="-60 0 900 420" role="img" aria-label="Xbox controller diagram. D-pad: base (left/right) and shoulder (up/down). ABXY: elbow (Y/A) and wrist (X/B). LB and RB twist the claw. LT closes the claw, RT opens it. View prints angles, Menu goes home. Sticks unused.">
     <!-- Controller body -->
     <path class="body" d="M205 112 Q380 84 555 112 Q635 124 664 205 Q694 300 656 350 Q628 386 588 360 L520 302 Q380 282 240 302 L172 360 Q132 386 104 350 Q66 300 96 205 Q125 124 205 112 Z"/>
     <!-- Triggers + bumpers -->
@@ -31,11 +31,11 @@
     <rect class="btn" x="475" y="48" width="80" height="28" rx="10"/><text class="glyph" x="515" y="67" text-anchor="middle">RT</text>
     <rect class="btn" x="190" y="84" width="110" height="20" rx="8"/><text class="glyph" x="245" y="99" text-anchor="middle">LB</text>
     <rect class="btn" x="460" y="84" width="110" height="20" rx="8"/><text class="glyph" x="515" y="99" text-anchor="middle">RB</text>
-    <!-- Sticks -->
-    <circle class="btn" cx="240" cy="178" r="32"/><circle class="btn" cx="240" cy="178" r="20"/>
-    <circle class="btn" cx="452" cy="256" r="32"/><circle class="btn" cx="452" cy="256" r="20"/>
-    <!-- D-pad (unused) -->
-    <path class="unused" d="M300 236 h20 v-20 h20 v20 h20 v20 h-20 v20 h-20 v-20 h-20 z" transform="translate(-30 0)"/>
+    <!-- Sticks (unused) -->
+    <circle class="unused" cx="240" cy="178" r="32"/><circle class="unused" cx="240" cy="178" r="20"/>
+    <circle class="unused" cx="452" cy="256" r="32"/><circle class="unused" cx="452" cy="256" r="20"/>
+    <!-- D-pad -->
+    <path class="btn" d="M300 236 h20 v-20 h20 v20 h20 v20 h-20 v20 h-20 v-20 h-20 z" transform="translate(-30 0)"/>
     <!-- View / Xbox / Menu -->
     <circle class="btn" cx="340" cy="172" r="11"/><text class="glyph" x="340" y="176" text-anchor="middle" font-size="10">⧉</text>
     <circle class="unused" cx="380" cy="138" r="14"/>
@@ -43,39 +43,36 @@
     <!-- ABXY -->
     <circle class="btn" cx="522" cy="146" r="14"/><text class="glyph" x="522" y="151" text-anchor="middle" style="fill:var(--orange)">Y</text>
     <circle class="btn" cx="492" cy="176" r="14"/><text class="glyph" x="492" y="181" text-anchor="middle" style="fill:var(--blue)">X</text>
-    <circle cx="552" cy="176" r="14" style="fill:var(--red)"/><text class="glyph" x="552" y="181" text-anchor="middle" style="fill:#fff">B</text>
+    <circle class="btn" cx="552" cy="176" r="14"/><text class="glyph" x="552" y="181" text-anchor="middle" style="fill:var(--red)">B</text>
     <circle class="btn" cx="522" cy="206" r="14"/><text class="glyph" x="522" y="211" text-anchor="middle" style="fill:var(--green)">A</text>
 
     <!-- Left-side labels -->
     <path class="lead" d="M205 62 H105"/><text class="name" x="-45" y="50">LT (hold)</text><text class="act" x="-45" y="68">Close claw</text>
     <path class="lead" d="M190 94 H105"/><text class="name" x="-45" y="92">LB (hold)</text><text class="act" x="-45" y="110">Twist claw ⟲</text>
-    <path class="lead" d="M208 178 H105"/><text class="name" x="-45" y="166">Left stick</text><text class="act" x="-45" y="184">↔ Base</text><text class="act" x="-45" y="202">↕ Shoulder</text>
-    <path class="lead" d="M270 256 H105"/><text class="name" x="-45" y="252">D-pad</text><text class="name" x="-45" y="268">not used</text>
+    <path class="lead" d="M208 178 H105"/><text class="name" x="-45" y="172">Left stick</text><text class="name" x="-45" y="188">not used</text>
+    <path class="lead" d="M270 256 H105"/><text class="name" x="-45" y="246">D-pad</text><text class="act" x="-45" y="264">↔ Base</text><text class="act" x="-45" y="282">↕ Shoulder</text>
     <!-- Top-center labels -->
     <path class="lead" d="M340 161 V26"/><text class="name" x="334" y="16" text-anchor="end">View (Back)</text><text class="act" x="334" y="34" text-anchor="end">Print angles</text>
     <path class="lead" d="M420 161 V26"/><text class="name" x="426" y="16">Menu (Start)</text><text class="act" x="426" y="34">Go home</text>
     <!-- Right-side labels -->
     <path class="lead" d="M555 62 H680"/><text class="name" x="830" y="50" text-anchor="end">RT (hold)</text><text class="act" x="830" y="68" text-anchor="end">Open claw</text>
     <path class="lead" d="M570 94 H680"/><text class="name" x="830" y="92" text-anchor="end">RB (hold)</text><text class="act" x="830" y="110" text-anchor="end">Twist claw ⟳</text>
-    <path class="lead" d="M536 146 H680"/><text class="name" x="830" y="136" text-anchor="end">Y</text><text class="act" x="830" y="154" text-anchor="end">Replay recording</text>
-    <path class="lead" d="M566 176 H680"/><text class="name" x="830" y="170" text-anchor="end">B</text><text class="act" x="830" y="188" text-anchor="end" style="fill:var(--red)">STOP</text>
-    <path class="lead" d="M536 206 H680"/><text class="name" x="830" y="206" text-anchor="end">A</text><text class="act" x="830" y="224" text-anchor="end">Run the flip</text>
-    <path class="lead" d="M484 256 H680"/><text class="name" x="830" y="250" text-anchor="end">Right stick</text><text class="act" x="830" y="268" text-anchor="end">↕ Elbow</text><text class="act" x="830" y="286" text-anchor="end">↔ Wrist</text>
-    <!-- Bottom label for X -->
-    <path class="lead" d="M492 190 V230 M492 290 V382"/><text class="name" x="492" y="398" text-anchor="middle">X</text><text class="act" x="492" y="414" text-anchor="middle">Record on / off</text>
+    <path class="lead" d="M536 146 H680"/><text class="name" x="830" y="136" text-anchor="end">Y / A (hold)</text><text class="act" x="830" y="154" text-anchor="end">↕ Elbow</text>
+    <path class="lead" d="M566 176 H680"/><text class="name" x="830" y="176" text-anchor="end">X / B (hold)</text><text class="act" x="830" y="194" text-anchor="end">↔ Wrist</text>
+    <path class="lead" d="M484 256 H680"/><text class="name" x="830" y="250" text-anchor="end">Right stick</text><text class="name" x="830" y="266" text-anchor="end">not used</text>
   </svg>
   </div>
 
   <h2>Moving the arm</h2>
-  <p>The sticks and triggers set <strong>speed</strong>, not position. Push a little and the joint creeps; push all the way and it moves at about 60° per second. Let go and the joint holds where it is. Every joint stops at its safe limit on its own.</p>
+  <p>Hold the D-pad, ABXY, bumpers, or triggers to move a joint at up to 60° per second. Let go and the joint holds where it is. Every joint stops at its safe limit on its own.</p>
   <div class="tables">
     <table>
       <thead><tr><th>Control</th><th>Motor</th></tr></thead>
       <tbody>
-        <tr><td><kbd>Left stick</kbd> ↔</td><td>Base (turns the whole arm)</td></tr>
-        <tr><td><kbd>Left stick</kbd> ↕</td><td>Shoulder (lifts the arm)</td></tr>
-        <tr><td><kbd>Right stick</kbd> ↕</td><td>Elbow</td></tr>
-        <tr><td><kbd>Right stick</kbd> ↔</td><td>Wrist (tilts the claw)</td></tr>
+        <tr><td><kbd>D-pad</kbd> ↔</td><td>Base (turns the whole arm)</td></tr>
+        <tr><td><kbd>D-pad</kbd> ↕</td><td>Shoulder (lifts the arm)</td></tr>
+        <tr><td><kbd>Y</kbd> / <kbd>A</kbd></td><td>Elbow (up / down)</td></tr>
+        <tr><td><kbd>X</kbd> / <kbd>B</kbd></td><td>Wrist (left / right)</td></tr>
         <tr><td><kbd>LB</kbd> / <kbd>RB</kbd></td><td>Twist the claw left / right</td></tr>
         <tr><td><kbd>LT</kbd> / <kbd>RT</kbd></td><td>Close / open the claw</td></tr>
       </tbody>
@@ -83,10 +80,6 @@
     <table>
       <thead><tr><th>Button</th><th>What it does</th></tr></thead>
       <tbody>
-        <tr><td><kbd>A</kbd></td><td>Run the <strong>flip</strong>: grab in front, swing over the top, set it down behind</td></tr>
-        <tr><td><kbd>B</kbd></td><td><span class="stop">Stop.</span> Cancels whatever is playing; the arm holds still</td></tr>
-        <tr><td><kbd>X</kbd></td><td>Start recording; press again to stop and save</td></tr>
-        <tr><td><kbd>Y</kbd></td><td>Replay the most recent recording</td></tr>
         <tr><td><kbd>Menu</kbd></td><td>Go to the home pose</td></tr>
         <tr><td><kbd>View</kbd></td><td>Print the current angles in the terminal (for tuning)</td></tr>
       </tbody>
@@ -95,12 +88,10 @@
 
   <h2>Good to know</h2>
   <ul>
-    <li><strong>Touching a stick also stops</strong> anything that's playing, the same as <kbd>B</kbd>.</li>
-    <li>Before a recording, the flip, or home starts, the arm first eases from wherever it is (about 1.5 s), so it never jumps.</li>
-    <li>Recordings save to <code>laptop/recordings/</code>. <kbd>Y</kbd> always plays the newest one.</li>
-    <li>A recording shorter than a blink is thrown away ("recording too short").</li>
+    <li><strong>Pressing any movement control also stops</strong> the return-to-home motion immediately.</li>
+    <li>Before returning home, the arm first eases from wherever it is (about 1.5 s), so it never jumps.</li>
     <li>Unplug the controller and the program stops; the arm freezes where it is.</li>
-    <li>Stick moves a joint the wrong way, or a button does the wrong thing? That's a one-line change at the top of <code>laptop/arm.py</code>. See the <a href="guide.html#tuning">user guide</a>.</li>
+    <li>A button moves a joint the wrong way? Flip its entry in <code>INVERT</code> at the top of <code>laptop/arm.py</code>. See the <a href="guide.html#tuning">user guide</a>.</li>
   </ul>
 </main>
 </body>

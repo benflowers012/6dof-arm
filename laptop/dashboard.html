@@ -37,7 +37,8 @@
   .mode.playing { color: var(--play); } .mode.recording { color: var(--rec); }
   .progress { height: 8px; background: var(--ln); border-radius: 4px; overflow: hidden; margin-top: 8px; }
   .progress > div { height: 100%; background: var(--play); width: 0; }
-  .joint { display: grid; grid-template-columns: 92px 52px 1fr; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--ln); }
+  .joint { display: grid; grid-template-columns: 116px 56px 1fr; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--ln); }
+  .joint.disabled { opacity: .4; }
   .joint:last-child { border-bottom: 0; }
   .jname { font-weight: 600; }
   .angle { font: 700 18px ui-monospace, monospace; text-align: right; font-variant-numeric: tabular-nums; }
@@ -57,9 +58,17 @@
   .btn.on { background: var(--acc); border-color: var(--acc); color: #fff; }
   pre { font: 13px ui-monospace, monospace; margin: 0; white-space: pre-wrap; }
   #log { height: 220px; overflow-y: auto; background: var(--bg); border: 1px solid var(--ln); border-radius: 6px; padding: 8px 10px; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .card-head h2 { margin: 0; }
+  .badge { font: 700 11px ui-monospace, monospace; padding: 2px 8px; border-radius: 999px; background: var(--bg); border: 1px solid var(--ln); color: var(--mut); font-variant-numeric: tabular-nums; }
+  .card.has-errors { border-color: var(--bad); }
+  .card.has-errors .badge { background: var(--bad); border-color: var(--bad); color: #fff; }
+  #errors { max-height: 180px; min-height: 40px; overflow-y: auto; background: var(--bg); border: 1px solid var(--ln); border-radius: 6px; padding: 8px 10px; color: var(--bad); }
+  #errors.empty { color: var(--mut); }
   .stopped { grid-column: 1 / -1; display: none; padding: 12px 16px; border-radius: 10px; background: var(--bad); color: #fff; font-weight: 600; }
   body.off .stopped { display: block; }
   body.off .card { opacity: .55; }
+  body.off #errcard { opacity: 1; }
 </style>
 </head>
 <body>
@@ -90,8 +99,16 @@
   </section>
 
   <section class="card wide">
-    <h2>Joints (° commanded · shaded = allowed range · line = home · thin bar = stick speed)</h2>
+    <h2>Joints (° commanded · shaded = allowed range · line = home · thin bar = control speed)</h2>
     <div id="joints"></div>
+  </section>
+
+  <section class="card wide" id="errcard">
+    <div class="card-head">
+      <h2>Errors</h2>
+      <span class="badge" id="errcount">0</span>
+    </div>
+    <pre id="errors" class="empty">No errors.</pre>
   </section>
 
   <section class="card wide">
@@ -102,12 +119,27 @@
 <script>
 const $ = id => document.getElementById(id);
 const pct = a => (Math.max(0, Math.min(180, a)) / 180 * 100) + "%";
-let built = false, lastLog = "";
+let built = false, lastLog = "", lastErrors = "", wasOff = false;
+let serverErrors = [], clientErrors = [];
+
+function renderErrors() {
+  const all = serverErrors.concat(clientErrors);
+  const text = all.join("\n");
+  $("errcount").textContent = all.length;
+  $("errcard").classList.toggle("has-errors", all.length > 0);
+  if (text !== lastErrors || (!all.length && !$("errors").classList.contains("empty"))) {
+    const el = $("errors"), atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+    el.classList.toggle("empty", all.length === 0);
+    el.textContent = all.length ? text : "No errors.";
+    lastErrors = text;
+    if (atBottom) el.scrollTop = el.scrollHeight;
+  }
+}
 
 function build(s) {
   $("joints").innerHTML = s.joints.map((j, i) => `
-    <div class="joint">
-      <div class="jname">${j.name}</div>
+    <div class="joint${j.disabled ? " disabled" : ""}">
+      <div class="jname">${j.name}${j.continuous ? " 360°" : ""}</div>
       <div class="angle" id="ang${i}">–</div>
       <div>
         <div class="track">
@@ -147,7 +179,14 @@ function render(s) {
   if (s.mode === "playing") $("prog").style.width = (s.progress[0] / s.progress[1] * 100) + "%";
   $("sent").textContent = s.sent;
   s.joints.forEach((j, i) => {
-    $("ang" + i).textContent = Math.round(j.angle);
+    if (j.disabled) {
+      $("ang" + i).textContent = "OFF";
+    } else if (j.continuous) {
+      const d = Math.round(j.angle - j.home);
+      $("ang" + i).textContent = d === 0 ? "STOP" : (d > 0 ? "+" + d : String(d));
+    } else {
+      $("ang" + i).textContent = Math.round(j.angle);
+    }
     $("pos" + i).style.left = pct(j.angle);
     const sp = $("spd" + i), w = Math.min(1, Math.abs(j.speed)) * 50;
     sp.style.left = (j.speed < 0 ? 50 - w : 50) + "%"; sp.style.width = w + "%";
@@ -165,17 +204,31 @@ function render(s) {
     el.textContent = log; lastLog = log;
     if (atBottom) el.scrollTop = el.scrollHeight;
   }
+  if (wasOff) {
+    wasOff = false;
+    clientErrors = [];
+  }
+  serverErrors = s.errors || [];
+  renderErrors();
 }
 
 async function poll() {
   try {
     const r = await fetch("/state", { cache: "no-store" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
     render(await r.json());
     setTimeout(poll, 100);
-  } catch {
+  } catch (err) {
     document.body.classList.add("off");
     built = false;  // limits may differ after a re-run, so rebuild the rows
     $("pill").textContent = "STOPPED"; $("pill").classList.add("off");
+    if (!wasOff) {
+      wasOff = true;
+      const ts = new Date().toTimeString().slice(0, 8);
+      const detail = err && err.message ? ` (${err.message})` : "";
+      clientErrors.push(`${ts}  Lost connection to arm.py${detail}`);
+      renderErrors();
+    }
     setTimeout(poll, 1000);  // keep trying so a re-run of arm.py reconnects
   }
 }
